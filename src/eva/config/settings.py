@@ -357,7 +357,7 @@ class GeneralPermissions(_Section):
 
 class FilesPermissions(_Section):
     read_files: bool = Field(
-        False, description="Allow reading local files (coming soon — not available in this build)"
+        False, description="Allow explicit local document indexing and search"
     )
     write_files: bool = Field(
         False, description="Allow writing local files (coming soon — not available in this build)"

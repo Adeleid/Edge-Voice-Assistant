@@ -620,6 +620,56 @@ def _cmd_voices(args: argparse.Namespace) -> int:
         tts.unload()
 
 
+def _cmd_documents(args: argparse.Namespace) -> int:
+    """Explicit local document indexing and retrieval; never download models."""
+    from pathlib import Path
+
+    from eva.core.errors import MemoryStoreError
+    from eva.embedding.registry import create_embedding_provider
+    from eva.memory.documents import DocumentIndex
+    from eva.models.manager import ModelManager
+
+    paths = get_app_paths()
+    settings = load_settings(paths.settings_file)
+    index_path = paths.data_dir / "documents.db"
+    if args.documents_command == "clear":
+        if index_path.exists():
+            index = DocumentIndex(index_path)
+            try:
+                index.clear()
+            finally:
+                index.close()
+        print("Document index cleared.")
+        return 0
+    if not settings.permissions.files.read_files:
+        raise MemoryStoreError("Enable local file reading in Settings → Permissions first")
+    if not settings.memory.embedding_enabled:
+        raise MemoryStoreError("Enable memory embeddings to index or search documents")
+    model_id = settings.memory.embedding_model
+    manager = ModelManager(paths)
+    if not manager.is_installed(model_id):
+        raise MemoryStoreError(
+            f"Install the local embedding model first: eva models download {model_id}"
+        )
+    provider = create_embedding_provider(settings, manager.files_for(model_id))
+    index = DocumentIndex(index_path)
+    try:
+        if args.documents_command == "index":
+            report = index.reindex(Path(args.folder), provider, model_id)
+            print(
+                f"Indexed: {report.indexed}, unchanged: {report.unchanged}, "
+                f"removed: {report.removed}, skipped: {report.skipped}"
+            )
+        else:
+            for hit in index.search(args.query, provider, model_id, top_k=args.limit):
+                heading = f" — {hit.heading}" if hit.heading else ""
+                print(f"[{hit.path}{heading}]\n{hit.text}\n")
+        return 0
+    finally:
+        index.close()
+        provider.unload()
+
+
 def _cmd_memory(args: argparse.Namespace) -> int:
     """Manage persistent conversation memory (M4, ADR-019) — opens the
     memory database directly, same pattern as `eva users`/`eva models`."""
@@ -1348,6 +1398,16 @@ def build_parser() -> argparse.ArgumentParser:
     p_vuse = voices_sub.add_parser("use", help="Set the active voice (saved; restart to apply)")
     p_vuse.add_argument("voice_id")
     p_voices.set_defaults(func=_cmd_voices)
+
+    p_documents = sub.add_parser("documents", help="Opt-in local document search (preview)")
+    documents_sub = p_documents.add_subparsers(dest="documents_command", required=True)
+    p_dindex = documents_sub.add_parser("index", help="Replace the indexed document folder")
+    p_dindex.add_argument("folder")
+    p_dsearch = documents_sub.add_parser("search", help="Search indexed local documents")
+    p_dsearch.add_argument("query")
+    p_dsearch.add_argument("--limit", type=int, default=5)
+    documents_sub.add_parser("clear", help="Clear the stored document index")
+    p_documents.set_defaults(func=_cmd_documents)
 
     p_memory = sub.add_parser("memory", help="Manage persistent conversation memory (M4)")
     memory_sub = p_memory.add_subparsers(dest="memory_command", required=True)

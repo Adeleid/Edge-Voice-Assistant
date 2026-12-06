@@ -6,6 +6,8 @@ first release onward.
 
 ## [Unreleased]
 
+- Add a preview CLI for permission-gated local Markdown/text indexing and hybrid search.
+
 - Fix offline loading after pinned Hugging Face model prefetch by recording the local default revision after integrity verification.
 
 - Add `eva open <page>` to launch the native desktop window directly on models, voices, settings, or diagnostics.

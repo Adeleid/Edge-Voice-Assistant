@@ -302,3 +302,16 @@ Licensed under the **Apache License 2.0** — see [LICENSE](LICENSE).
 Model weights carry their own licenses; run `eva models list` to see each. `pystray`
 (system tray) is LGPL-3.0 and dynamically imported, per
 [ADR-027](docs/architecture/adr/ADR-027-native-desktop-shell.md).
+
+
+### Local document search (preview)
+
+Enable **Read files** in Settings → Permissions and install the configured local embedding model. Then:
+
+```sh
+eva documents index /path/to/documents
+eva documents search "your question"
+eva documents clear
+```
+
+The index is local and stores text and embeddings in a separate SQLite database. Re-run index after changes; unchanged content is skipped. This preview supports UTF-8 Markdown and plain text (not PDF or automatic conversation citations yet). Clear removes indexed records, not the source files. See [proposed ADR-030](docs/architecture/adr/ADR-030-local-document-index.md).
