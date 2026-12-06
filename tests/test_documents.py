@@ -8,6 +8,7 @@ import numpy as np
 import numpy.typing as npt
 import pytest
 
+from eva.cli import main
 from eva.embedding.base import EmbeddingProvider
 from eva.memory.documents import DocumentIndex, chunks
 
@@ -93,3 +94,15 @@ def test_no_egress(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         assert not index.search("alpha", provider, "fake")
     finally:
         index.close()
+
+
+def test_cli_denies_indexing_without_file_permission(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("EVA_HOME", str(tmp_path))
+    folder = tmp_path / "documents"
+    folder.mkdir()
+    (folder / "private.txt").write_text("alpha", encoding="utf-8")
+    assert main(["documents", "index", str(folder)]) == 1
+    assert "Enable local file reading" in capsys.readouterr().err
+    assert not (tmp_path / "data" / "documents.db").exists()

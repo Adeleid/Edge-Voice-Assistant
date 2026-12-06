@@ -143,12 +143,13 @@ class DocumentIndex:
         self, folder: Path, provider: EmbeddingProvider, model_id: str
     ) -> IndexReport:
         """Replace the selected folder snapshot transactionally; skip unchanged bytes."""
-        root = folder.resolve(strict=True)
-        if not root.is_dir():
-            raise MemoryStoreError("Select a document folder, not a file")
-        seen: set[str] = set()
         indexed = unchanged = skipped = 0
         try:
+            root = folder.resolve(strict=True)
+            if not root.is_dir():
+                raise MemoryStoreError("Select a document folder, not a file")
+            files = list(_files(root))
+            seen: set[str] = set()
             with self._conn:
                 # Serialize re-index writers while keeping WAL readers on their old snapshot.
                 self._conn.execute("BEGIN IMMEDIATE")
@@ -156,7 +157,12 @@ class DocumentIndex:
                     str(row["path"]): (str(row["digest"]), str(row["model_id"]))
                     for row in self._conn.execute("SELECT path, digest, model_id FROM source")
                 }
-                for path in _files(root):
+                # Remove absent sources before adding new chunks to keep the cap effective.
+                candidates = {str(path) for path in files}
+                for key in existing.keys() - candidates:
+                    self._remove(key)
+                chunk_count = int(self._conn.execute("SELECT COUNT(*) FROM chunk").fetchone()[0])
+                for path in files:
                     with path.open("rb") as handle:
                         raw = handle.read(_MAX_FILE_BYTES + 1)
                     if len(raw) > _MAX_FILE_BYTES:
@@ -173,11 +179,18 @@ class DocumentIndex:
                     if existing.get(key) == (digest, model_id):
                         unchanged += 1
                         continue
+                    old_count = self._conn.execute(
+                        "SELECT COUNT(*) FROM chunk WHERE path=?", (key,)
+                    ).fetchone()[0]
+                    chunk_count -= int(old_count)
                     self._remove(key)
                     self._conn.execute(
                         "INSERT INTO source VALUES (?, ?, ?)", (key, digest, model_id)
                     )
                     for heading, part in chunks(body):
+                        chunk_count += 1
+                        if chunk_count > _MAX_CHUNKS:
+                            raise MemoryStoreError("Document folder exceeds the chunk limit")
                         vector = provider.embed(f"{heading}\n{part}").tobytes()
                         cursor = self._conn.execute(
                             "INSERT INTO chunk(path, heading, text, vector) VALUES (?, ?, ?, ?)",
@@ -189,17 +202,25 @@ class DocumentIndex:
                         )
                     indexed += 1
                 removed = existing.keys() - seen
-                for key in removed:
+                for key in removed & candidates:
                     self._remove(key)
-                count = self._conn.execute("SELECT COUNT(*) FROM chunk").fetchone()[0]
-                if count > _MAX_CHUNKS:
-                    raise MemoryStoreError("Document folder exceeds the chunk limit")
         except (OSError, sqlite3.Error) as exc:
             raise MemoryStoreError(f"Cannot index documents: {exc}") from exc
         return IndexReport(indexed, unchanged, len(removed), skipped)
 
     def search(
         self, query: str, provider: EmbeddingProvider, model_id: str, *, top_k: int = 5
+    ) -> list[DocumentHit]:
+        """Read one consistent snapshot across concurrent re-index operations."""
+        try:
+            with self._conn:
+                self._conn.execute("BEGIN")
+                return self._search(query, provider, model_id, top_k=top_k)
+        except sqlite3.Error as exc:
+            raise MemoryStoreError(f"Cannot search documents: {exc}") from exc
+
+    def _search(
+        self, query: str, provider: EmbeddingProvider, model_id: str, *, top_k: int
     ) -> list[DocumentHit]:
         """Fuse BM25 and cosine ranks; quote literal query terms for FTS5."""
         query = query.strip()
